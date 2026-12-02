@@ -27,8 +27,12 @@ internal class SpicyLyricsCache(
     sealed interface Entry {
         /** A fresh raw response body. */
         data class Hit(val raw: String, val atMs: Long) : Entry
-        /** A negative marker still in force: do not fetch, do not serve lyrics. */
-        data class Miss(val retryAtMs: Long) : Entry
+        /**
+         * A negative marker still in force: do not fetch, do not serve lyrics.
+         * [noSync] is true for a "this track has no sync" marker (suppresses for a day),
+         * false for a failure backoff (the caller may fall through to other sources).
+         */
+        data class Miss(val retryAtMs: Long, val noSync: Boolean = false) : Entry
     }
 
     fun read(trackKey: String): Entry? = runCatching {
@@ -45,14 +49,15 @@ internal class SpicyLyricsCache(
         // Negative marker: in force until retryAt, expired after it.
         val retryAt = if (envelope.isNull("retryAt")) -1L else envelope.optLong("retryAt", -1)
         if (retryAt < 0) return null
-        return if (now() < retryAt) Entry.Miss(retryAt) else null
+        if (now() >= retryAt) return null
+        return Entry.Miss(retryAt, noSync = envelope.optBoolean("noSync", false))
     }.getOrNull()
 
     fun writeHit(trackKey: String, raw: String) = write(trackKey, raw, retryAt = null)
 
     /** Remember "no sync for this track" for a day. */
     fun writeNoSync(trackKey: String) =
-        write(trackKey, raw = null, retryAt = now() + NO_SYNC_TTL_MS)
+        write(trackKey, raw = null, retryAt = now() + NO_SYNC_TTL_MS, noSync = true)
 
     /**
      * Back off after a failure. [retryAfterSec] is the server's `Retry-After` (429) and is
@@ -60,16 +65,17 @@ internal class SpicyLyricsCache(
      */
     fun writeFailure(trackKey: String, retryAfterSec: Long?) {
         val waitSec = retryAfterSec ?: MIN_RETRY_SEC
-        write(trackKey, raw = null, retryAt = now() + waitSec * 1000)
+        write(trackKey, raw = null, retryAt = now() + waitSec * 1000, noSync = false)
     }
 
-    private fun write(trackKey: String, raw: String?, retryAt: Long?) {
+    private fun write(trackKey: String, raw: String?, retryAt: Long?, noSync: Boolean = false) {
         runCatching {
             dir.mkdirs()
             val envelope = JSONObject()
                 .put("at", now())
                 .put("retryAt", retryAt ?: JSONObject.NULL)
                 .put("raw", raw ?: JSONObject.NULL)
+                .put("noSync", noSync)
             fileFor(trackKey).writeText(envelope.toString())
         }
     }

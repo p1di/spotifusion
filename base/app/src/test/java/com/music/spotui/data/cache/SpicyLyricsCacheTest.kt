@@ -75,6 +75,16 @@ class SpicyLyricsCacheTest {
     }
 
     @Test
+    fun noSyncAndFailureMarkersAreDistinguishable() {
+        cache.writeNoSync("track-n")
+        cache.writeFailure("track-f", retryAfterSec = 60)
+        val noSync = cache.read("track-n") as SpicyLyricsCache.Entry.Miss
+        val failure = cache.read("track-f") as SpicyLyricsCache.Entry.Miss
+        assertTrue(noSync.noSync)
+        assertFalse(failure.noSync)
+    }
+
+    @Test
     fun differentTracksDoNotCollide() {
         cache.writeHit("track-x", "raw-x")
         cache.writeHit("track-y", "raw-y")
