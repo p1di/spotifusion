@@ -53,10 +53,10 @@ Five failure modes the spec implies that no happy-path test exercises. Each is p
 Create `SpicyLyricsParserTest.kt` (package `com.music.spotui.data.api`, JUnit 4, `org.json` available). Load the real fixtures from the classpath (`javaClass.getResourceAsStream("/spicy/rick-astley_rick-astley.json")`), plus two small synthetic JSON strings for the shapes no real capture returned yet (`Type:"Line"` without syllables, `Type:"Static"`, and one line carrying `TransliteratedText`).
 
 Assertions to write:
-- `capturedSyllableSyncParsesLineTimingAndWords` (rick-astley): `sync == SyncType.SYLLABLE`, 58 lines, first line `timeMs == 128732` (`Lead.StartTime` 128.732 → ms), `endMs == 132685`, `text == "Never gonna give, never gonna give"` (join rule), `syllables.size == 6`, `syllables[0].startMs == 129505`.
-- `backgroundVocalsAttachToTheirLeadLine` (theweeknd): exactly 6 lines have `background.isNotEmpty()`; the first such line's `background[0].text` is non-blank and its `syllables` are populated.
-- `oppositeAlignedDuetLinesAreMarked` (shallow): exactly 18 lines have `oppositeAligned == true`, the rest false.
-- `communitySourceCarriesAttribution`: rick-astley → `attribution.provider == "Spicy Lyrics"`, `songWriters.size == 3`, `uploader.name` non-blank and `uploader.url` starts with `https://`; theweeknd → `maker == null` (its Maker is empty — blank fields must not become links).
+- `capturedSyllableSyncParsesLineTimingAndWords` (rick-astley `Content[0]`): `sync == SyncType.SYLLABLE`, 58 lines, first line `timeMs == 19573` (`Lead.StartTime` 19.573 → ms), `endMs == 22908`, `text == "We're no strangers to love"` (join rule, trailing space trimmed), `syllables.size == 5`, `syllables[0].startMs == 19573`, `syllables[4].endMs == 22908`.
+- `backgroundVocalsAttachToTheirLeadLine` (theweeknd): exactly 6 lines have `background.isNotEmpty()`; the first such line's `background[0].text == "Oh"`, its `syllables.size == 1`, and its `timeMs` equals that line's `Lead.StartTime`.
+- `oppositeAlignedDuetLinesAreMarked` (shallow): exactly 18 of 34 lines have `oppositeAligned == true`, the rest false.
+- `communitySourceCarriesAttribution`: rick-astley → `attribution.provider == "Spicy Lyrics"`, `songWriters.size == 3`, `uploader.name` non-blank and `uploader.url` starts with `https://`, and `maker == null` (its Maker is absent/blank — blank fields must not become links); theweeknd → same provider, `songWriters.size == 5`, `maker == null`.
 - `commercialSourceHasNoCommunityLinks` (shallow): `attribution.provider == "Apple Music"`, `uploader == null && maker == null`, `songWriters.size == 4`.
 - `romanizationIsSuppressedWhenIdentical`: synthetic line with `TransliteratedText: "HELLO "` (same text ignoring case/spaces) → `line.transliterated == null`.
 - `romanizationIsKeptWhenDifferent`: `TransliteratedText: "ハロー"` → `line.transliterated == "ハロー"`.
