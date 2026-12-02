@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -68,6 +71,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
@@ -86,7 +90,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.music.spotui.data.api.LyricsApi
 import com.music.spotui.data.entity.LyricLine
+import com.music.spotui.data.entity.LyricSyllable
 import com.music.spotui.data.entity.Lyrics
+import com.music.spotui.data.preferences.SpicyLyricsPref
 import com.music.spotui.data.preferences.getLyricTranslateLang
 import com.music.spotui.data.preferences.isLyricsExtraSources
 import com.music.spotui.data.preferences.setLyricsExtraSources
@@ -123,7 +129,8 @@ private fun paletteFor(lyrics: Lyrics?, accent: Color): LyricsPalette {
 private fun rememberPosition(running: Boolean): () -> Long {
     val frame = rememberFrameClock(running, fps = 30)
     return remember(frame) {
-        { frame.value; SongPlayer.getCurrentPosition().coerceAtLeast(0L) }
+        // The user's playback offset shifts what the lyrics consider "now" (spec's ±5000 ms).
+        { frame.value; (SongPlayer.getCurrentPosition() + SpicyLyricsPref.playbackOffsetMs).coerceAtLeast(0L) }
     }
 }
 
@@ -143,7 +150,8 @@ private fun activeIndexFor(lyrics: Lyrics, positionMs: Long): Int {
 /** Seek to a tapped synced line and make sure we're playing. */
 private fun jumpTo(timeMs: Long) {
     com.music.spotui.di.Haptics.click()
-    SongPlayer.seekTo(timeMs)
+    // Mirror the playback offset: the line starts when position + offset == timeMs.
+    SongPlayer.seekTo((timeMs - SpicyLyricsPref.playbackOffsetMs).coerceAtLeast(0L))
     if (!SongPlayer.isPlaying()) SongPlayer.play()
 }
 
@@ -187,8 +195,10 @@ private fun AutoFollow(listState: LazyListState, activeIndex: Int, offsetPx: Int
 }
 
 /**
- * One lyric line. Word-synced lines fill word by word; others switch colour as a
- * whole when they become current.
+ * One lyric line. Word-synced lines fill word by word; syllable-synced lines sweep
+ * highlight through the current syllable; others switch colour as a whole when they
+ * become current. Line-state opacities and the active-line scale follow the spec's
+ * tokens (0.51 / 0.497 / 1.0, 1.05 over 200 ms).
  */
 @Composable
 private fun LyricLineText(
@@ -201,12 +211,21 @@ private fun LyricLineText(
     onTap: (() -> Unit)?,
 ) {
     val target = when (state) {
-        1 -> palette.text
+        1 -> palette.text.copy(alpha = 0.51f)
+        -1 -> palette.highlight.copy(alpha = 0.497f)
         else -> palette.highlight
     }
     val color by animateColorAsState(target, tween(220), label = "lyricColor")
+    // The active line grows a touch while it is current (spec: 1.05 over 200 ms).
+    val lineScale by animateFloatAsState(
+        if (state == 0) 1.05f else 1f,
+        tween(200, easing = LINE_EASE),
+        label = "lyricLineScale",
+    )
+    val fs = fontSize * (SpicyLyricsPref.lyricsSizePercent / 100f)
     val modifier = Modifier
         .fillMaxWidth()
+        .graphicsLayer { scaleX = lineScale; scaleY = lineScale }
         .then(
             if (onTap != null) Modifier.clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -214,28 +233,32 @@ private fun LyricLineText(
             ) { onTap() } else Modifier
         )
     Column(modifier) {
+        val syllables = line.syllables
         val words = line.words
-        if (state == 0 && words != null) {
-            // Only this line follows the clock: count of words already sung.
-            val sung by remember(line) {
-                derivedStateOf { val p = position(); words.count { it.startMs <= p } }
+        when {
+            state == 0 && syllables != null ->
+                SyllableSweepLine(syllables, palette, fs, position)
+            state == 0 && words != null -> {
+                // Only this line follows the clock: count of words already sung.
+                val sung by remember(line) {
+                    derivedStateOf { val p = position(); words.count { it.startMs <= p } }
+                }
+                Text(
+                    text = buildAnnotatedString {
+                        words.forEachIndexed { i, w ->
+                            withStyle(SpanStyle(color = if (i < sung) palette.highlight else palette.text)) { append(w.text) }
+                        }
+                    },
+                    fontSize = fs,
+                    lineHeight = fs * 1.25f,
+                    fontWeight = FontWeight.Bold,
+                )
             }
-            Text(
-                text = buildAnnotatedString {
-                    words.forEachIndexed { i, w ->
-                        withStyle(SpanStyle(color = if (i < sung) palette.highlight else palette.text)) { append(w.text) }
-                    }
-                },
-                fontSize = fontSize,
-                lineHeight = fontSize * 1.25f,
-                fontWeight = FontWeight.Bold,
-            )
-        } else {
-            Text(
+            else -> Text(
                 text = line.text,
                 color = color,
-                fontSize = fontSize,
-                lineHeight = fontSize * 1.25f,
+                fontSize = fs,
+                lineHeight = fs * 1.25f,
                 fontWeight = FontWeight.Bold,
             )
         }
@@ -255,11 +278,111 @@ private fun LyricLineText(
     }
 }
 
+/**
+ * The active line when the source has per-syllable timing: words laid out for wrapping,
+ * each painted from its syllables — past ones highlight, the current one lerping
+ * text → highlight with [sweepFraction], future ones text — and only the word being
+ * sung scales ([wordScale] via `graphicsLayer`). Rebuilt every frame off the existing
+ * 30 fps clock; unchanged words keep equality and skip recomposition.
+ */
+@Composable
+private fun SyllableSweepLine(
+    syllables: List<LyricSyllable>,
+    palette: LyricsPalette,
+    fontSize: TextUnit,
+    position: () -> Long,
+) {
+    val p = position() // subscribes this line to the frame clock while it is active
+    val grouped = remember(syllables) { groupSyllablesIntoWords(syllables) }
+    val currentSyllable = syllables.lastOrNull { p >= it.startMs }
+    val currentWordIndex = if (currentSyllable == null) {
+        -1
+    } else {
+        grouped.indexOfFirst { word -> word.any { it === currentSyllable } }
+    }
+    val f = currentSyllable?.let { sweepFraction(p, it.startMs, it.endMs) } ?: 0f
+
+    FlowRow(modifier = Modifier.fillMaxWidth()) {
+        grouped.forEachIndexed { wordIndex, word ->
+            val wordText = buildAnnotatedString {
+                word.forEach { s ->
+                    val c = if (p < s.startMs) palette.text
+                    else lerp(palette.text, palette.highlight, sweepFraction(p, s.startMs, s.endMs))
+                    withStyle(SpanStyle(color = c)) { append(s.text) }
+                }
+                // Word separator: a no-break space survives as an item's trailing width.
+                if (wordIndex < grouped.lastIndex) append(' ')
+            }
+            Text(
+                text = wordText,
+                color = palette.text, // base only; the spans paint every syllable
+                fontSize = fontSize,
+                lineHeight = fontSize * 1.25f,
+                fontWeight = FontWeight.Bold,
+                modifier = if (wordIndex == currentWordIndex) {
+                    Modifier.graphicsLayer { scaleX = wordScale(f); scaleY = wordScale(f) }
+                } else {
+                    Modifier
+                },
+            )
+        }
+    }
+}
+
 private fun lineState(lyrics: Lyrics, index: Int, active: Int): Int = when {
     !lyrics.synced -> 2
     index < active -> -1
     index == active -> 0
     else -> 1
+}
+
+/**
+ * How much of the current syllable has elapsed, 0..1. A zero- or negative-length
+ * syllable (`endMs <= startMs`, seen in real TTML-derived data) reads as fully lit —
+ * never NaN, never a stuck half-lit word.
+ */
+internal fun sweepFraction(positionMs: Long, startMs: Long, endMs: Long): Float {
+    if (endMs <= startMs) return 1f
+    val raw = (positionMs - startMs).toFloat() / (endMs - startMs)
+    return raw.coerceIn(0f, 1f)
+}
+
+/**
+ * Where the lit/unlit boundary sits across the line, as a fraction of width:
+ * the sweep starts 20% left of the line and lands at 100% (spec's -20% → 100%).
+ */
+internal fun sweepBoundary(fraction: Float): Float = -0.2f + 1.2f * fraction
+
+/**
+ * Pop scale of the word being sung: 0.95 at the start, peaking at 1.05 when the
+ * syllable is 70% through, settling back to 1.0 when it ends (spec's tokens).
+ */
+internal fun wordScale(fraction: Float): Float = when {
+    fraction <= 0.7f -> 0.95f + (0.10f * fraction / 0.7f)
+    else -> 1.05f - (0.05f * (fraction - 0.7f) / 0.3f)
+}
+
+/** The spec's active-line easing, `cubic-bezier(.37,0,.63,1)`. */
+private val LINE_EASE = CubicBezierEasing(0.37f, 0f, 0.63f, 1f)
+
+/**
+ * Group a line's syllables into words: a syllable with [LyricSyllable.isPartOfWord]
+ * continues into the next one (Spicy Lyrics' `IsPartOfWord`), so a word ends at the
+ * first syllable that does not — the same rule the parser uses to join [LyricLine.text].
+ * A dangling final part-word is flushed as its own word.
+ */
+internal fun groupSyllablesIntoWords(syllables: List<LyricSyllable>): List<List<LyricSyllable>> {
+    val words = ArrayList<List<LyricSyllable>>()
+    var current = ArrayList<LyricSyllable>()
+    for (s in syllables) {
+        current.add(s)
+        if (!s.isPartOfWord) {
+            words.add(current)
+            current = ArrayList()
+        }
+    }
+    if (current.isNotEmpty()) words.add(current)
+    return words
 }
 
 /** Full-screen lyrics (Spotify's "Lyrics" view). */
