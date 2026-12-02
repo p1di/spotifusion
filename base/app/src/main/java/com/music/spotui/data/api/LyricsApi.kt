@@ -5,6 +5,7 @@ import com.music.spotui.data.entity.LyricLine
 import com.music.spotui.data.entity.LyricWord
 import com.music.spotui.data.entity.Lyrics
 import com.music.spotui.data.entity.LyricsColors
+import com.music.spotui.data.preferences.SpicyLyricsPref
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -18,10 +19,13 @@ import java.net.URLEncoder
  * Lyrics resolver, in the order of the spec (SPEC-V1 §5), with the provider map of
  * LiriQo / Syncanto (MIT, AlFarrizi-Studio / alfzcore) as reference:
  *
- * 1. Spotify's own color-lyrics, by track id: exactly what the official app shows,
+ * 1. Spicy Lyrics (spicylyrics.org, user-supplied key): word-level sync, background
+ *    vocals, duets, attribution. Only a real `Syllable`/`Line` sync is accepted —
+ *    any failure falls through to the rest, unchanged.
+ * 2. Spotify's own color-lyrics, by track id: exactly what the official app shows,
  *    with its colours and credits.
- * 2. LRCLIB (lrclib.net, open API for third-party apps), line-synced or plain.
- * 3. Opt-in ("sources supplémentaires"): NetEase Cloud Music (line-synced LRC) and
+ * 3. LRCLIB (lrclib.net, open API for third-party apps), line-synced or plain.
+ * 4. Opt-in ("sources supplémentaires"): NetEase Cloud Music (line-synced LRC) and
  *    Genius (plain text). Off by default.
  *
  * Fallback results are only kept when title, artist and length match the track.
@@ -91,6 +95,15 @@ object LyricsApi {
     }
 
     private suspend fun resolve(track: Track): Lyrics? {
+        val spicy = if (SpicyLyricsPref.wordTiming) SpicyLyricsApi.lyrics(track) else null
+        val result = selectSpicy(spicy) { existingResolve(track) }
+        cache[track.key] = result ?: Miss()
+        Log.d("LyricsApi", "${track.title}: ${result?.let { "${it.lines.size} lines from ${it.provider}, synced=${it.synced}, words=${it.wordSynced}" } ?: "none"}")
+        return result
+    }
+
+    /** Everything after Spicy Lyrics, verbatim: Spotify colour-lyrics → LRCLIB → opt-ins. */
+    private suspend fun existingResolve(track: Track): Lyrics? {
         val result = fromSpotify(track) ?: coroutineScope {
             val title = cleanTitle(track.title)
             val artist = track.artist.substringBefore(",").trim()
@@ -304,4 +317,19 @@ object LyricsApi {
             conn.disconnect()
         }
     }.getOrElse { Log.d("LyricsApi", "request failed: ${it.message}"); null }
+}
+
+/**
+ * Splice rule between Spicy Lyrics and the rest of the chain: only a real sync wins
+ * ([SpicyLyricsApi.Outcome.Synced]). Every other outcome — no sync, no key, rate
+ * limited, outage, feature off (null) — hands back the fallback's own object with its
+ * provider and colours untouched, and the fallback only runs when Spicy did not win,
+ * so a synced Spicy answer never pays for a Spotify/LRCLIB round-trip.
+ */
+internal suspend fun selectSpicy(
+    outcome: SpicyLyricsApi.Outcome?,
+    fallback: suspend () -> Lyrics?,
+): Lyrics? = when (outcome) {
+    is SpicyLyricsApi.Outcome.Synced -> outcome.lyrics
+    else -> fallback()
 }
