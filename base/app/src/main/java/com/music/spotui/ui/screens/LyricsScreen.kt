@@ -82,6 +82,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
@@ -198,7 +199,9 @@ private fun AutoFollow(listState: LazyListState, activeIndex: Int, offsetPx: Int
  * One lyric line. Word-synced lines fill word by word; syllable-synced lines sweep
  * highlight through the current syllable; others switch colour as a whole when they
  * become current. Line-state opacities and the active-line scale follow the spec's
- * tokens (0.51 / 0.497 / 1.0, 1.05 over 200 ms).
+ * tokens (0.51 / 0.497 / 1.0, 1.05 over 200 ms). Duet lines ([LyricLine.oppositeAligned])
+ * sit against the right edge with a 5% inset; background vocals and the romanization /
+ * translation rows hang under the lead at the spec's reduced sizes.
  */
 @Composable
 private fun LyricLineText(
@@ -223,8 +226,23 @@ private fun LyricLineText(
         label = "lyricLineScale",
     )
     val fs = fontSize * (SpicyLyricsPref.lyricsSizePercent / 100f)
+
+    // Romanization: REPLACE swaps the lead, UNDER_LINE adds a row, OFF does nothing.
+    val romanMode = SpicyLyricsPref.romanization
+    val romanized = romanizedLineText(line.text, line.transliterated)
+    val replaceMode = romanMode == SpicyLyricsPref.Romanization.REPLACE
+    val replaceLead = replaceMode && romanized != null
+    val leadText = if (replaceMode && romanized != null) romanized else line.text
+    // The existing (Spotify) translation is pre-gated by its own toggle; Spicy's
+    // per-line translation carries its own — the first available one shows.
+    val shownTranslation = translation
+        ?: line.translated?.takeIf { shouldShowTranslation(it, SpicyLyricsPref.translation) }
+    val duet = line.oppositeAligned
+    val rowModifier = if (duet) Modifier.fillMaxWidth() else Modifier
+    val rowAlign = if (duet) TextAlign.End else TextAlign.Start
+
     val modifier = Modifier
-        .fillMaxWidth()
+        .fillMaxWidth(if (duet) 0.95f else 1f)
         .graphicsLayer { scaleX = lineScale; scaleY = lineScale }
         .then(
             if (onTap != null) Modifier.clickable(
@@ -232,13 +250,19 @@ private fun LyricLineText(
                 indication = null,
             ) { onTap() } else Modifier
         )
-    Column(modifier) {
+    Column(modifier, horizontalAlignment = if (duet) Alignment.End else Alignment.Start) {
         val syllables = line.syllables
         val words = line.words
         when {
-            state == 0 && syllables != null ->
-                SyllableSweepLine(syllables, palette, fs, position)
-            state == 0 && words != null -> {
+            // REPLACE with line-level romanization but no per-syllable pieces cannot
+            // sweep faithfully — render the romanized lead as plain text instead.
+            state == 0 && syllables != null &&
+                !(replaceLead && syllables.none { it.transliterated != null }) ->
+                SyllableSweepLine(
+                    syllables, palette, fs, position,
+                    substitute = replaceLead, rightAligned = duet,
+                )
+            state == 0 && words != null && !replaceLead -> {
                 // Only this line follows the clock: count of words already sung.
                 val sung by remember(line) {
                     derivedStateOf { val p = position(); words.count { it.startMs <= p } }
@@ -252,27 +276,55 @@ private fun LyricLineText(
                     fontSize = fs,
                     lineHeight = fs * 1.25f,
                     fontWeight = FontWeight.Bold,
+                    textAlign = rowAlign,
+                    modifier = rowModifier,
                 )
             }
             else -> Text(
-                text = line.text,
+                text = leadText,
                 color = color,
                 fontSize = fs,
                 lineHeight = fs * 1.25f,
                 fontWeight = FontWeight.Bold,
+                textAlign = rowAlign,
+                modifier = rowModifier,
+            )
+        }
+        // Background vocals: same timing model, smaller and dimmer under their lead.
+        line.background.forEach { bg ->
+            Text(
+                text = bg.text,
+                color = color.copy(alpha = color.alpha * 0.6f),
+                fontSize = fs * 0.75f,
+                lineHeight = fs * 0.75f * 1.25f,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = rowAlign,
+                modifier = rowModifier,
+            )
+        }
+        if (romanized != null && romanMode == SpicyLyricsPref.Romanization.UNDER_LINE) {
+            Text(
+                text = romanized,
+                color = color.copy(alpha = color.alpha * 0.65f),
+                fontSize = fs * 0.6f,
+                lineHeight = fs * 0.6f * 1.25f,
+                fontWeight = FontWeight.Normal,
+                textAlign = rowAlign,
+                modifier = Modifier.padding(top = 2.dp).then(rowModifier),
             )
         }
         AnimatedVisibility(
-            visible = !translation.isNullOrBlank(),
+            visible = !shownTranslation.isNullOrBlank(),
             enter = expandVertically(tween(260)) + fadeIn(tween(260)),
             exit = shrinkVertically(tween(260)) + fadeOut(tween(260)),
         ) {
             Text(
-                text = translation.orEmpty(),
+                text = shownTranslation.orEmpty(),
                 color = color.copy(alpha = color.alpha * 0.7f),
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Normal,
-                modifier = Modifier.padding(top = 2.dp),
+                textAlign = rowAlign,
+                modifier = Modifier.padding(top = 2.dp).then(rowModifier),
             )
         }
     }
@@ -291,6 +343,8 @@ private fun SyllableSweepLine(
     palette: LyricsPalette,
     fontSize: TextUnit,
     position: () -> Long,
+    substitute: Boolean, // REPLACE mode: paint each syllable's romanized piece
+    rightAligned: Boolean, // duet line: words pack to the right edge
 ) {
     val p = position() // subscribes this line to the frame clock while it is active
     val grouped = remember(syllables) { groupSyllablesIntoWords(syllables) }
@@ -302,16 +356,20 @@ private fun SyllableSweepLine(
     }
     val f = currentSyllable?.let { sweepFraction(p, it.startMs, it.endMs) } ?: 0f
 
-    FlowRow(modifier = Modifier.fillMaxWidth()) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (rightAligned) Arrangement.End else Arrangement.Start,
+    ) {
         grouped.forEachIndexed { wordIndex, word ->
             val wordText = buildAnnotatedString {
                 word.forEach { s ->
                     val c = if (p < s.startMs) palette.text
                     else lerp(palette.text, palette.highlight, sweepFraction(p, s.startMs, s.endMs))
-                    withStyle(SpanStyle(color = c)) { append(s.text) }
+                    val piece = if (substitute) (s.transliterated ?: s.text) else s.text
+                    withStyle(SpanStyle(color = c)) { append(piece) }
                 }
                 // Word separator: a no-break space survives as an item's trailing width.
-                if (wordIndex < grouped.lastIndex) append(' ')
+                if (wordIndex < grouped.lastIndex) append('\u00A0')
             }
             Text(
                 text = wordText,
@@ -384,6 +442,39 @@ internal fun groupSyllablesIntoWords(syllables: List<LyricSyllable>): List<List<
     if (current.isNotEmpty()) words.add(current)
     return words
 }
+
+/**
+ * The romanized form of [original] to render, or null when there is nothing to show:
+ * no data, blank data, or data that says the same thing — the extension's suppression
+ * rule ported exactly: case, whitespace and zero-width characters are ignored when
+ * comparing, but the returned string keeps its own spelling.
+ */
+internal fun romanizedLineText(original: String, transliterated: String?): String? {
+    val trimmed = transliterated?.trim() ?: return null
+    val normalized = normalizeForCompare(trimmed)
+    if (normalized.isEmpty()) return null
+    if (normalized == normalizeForCompare(original)) return null
+    return trimmed
+}
+
+/** Case-, whitespace- and zero-width-insensitive form, used only for equivalence. */
+private fun normalizeForCompare(s: String): String = buildString {
+    for (c in s) {
+        when {
+            c.isWhitespace() -> Unit
+            c == '\u200B' || c == '\u200C' || c == '\u200D' ||
+            c == '\u2060' || c == '\uFEFF' -> Unit
+            else -> append(c.lowercaseChar())
+        }
+    }
+}
+
+/**
+ * A translation row needs both the data and the toggle: blank data never renders,
+ * even with the toggle on.
+ */
+internal fun shouldShowTranslation(translated: String?, enabled: Boolean): Boolean =
+    enabled && !translated.isNullOrBlank()
 
 /** Full-screen lyrics (Spotify's "Lyrics" view). */
 @Composable
