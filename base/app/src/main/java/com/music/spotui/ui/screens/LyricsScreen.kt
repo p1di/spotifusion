@@ -5,6 +5,7 @@ import androidx.compose.ui.res.stringResource
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
@@ -93,6 +94,8 @@ import com.music.spotui.data.api.LyricsApi
 import com.music.spotui.data.entity.LyricLine
 import com.music.spotui.data.entity.LyricSyllable
 import com.music.spotui.data.entity.Lyrics
+import com.music.spotui.data.entity.LyricsAttribution
+import com.music.spotui.data.entity.SyncType
 import com.music.spotui.data.preferences.SpicyLyricsPref
 import com.music.spotui.data.preferences.getLyricTranslateLang
 import com.music.spotui.data.preferences.isLyricsExtraSources
@@ -149,10 +152,11 @@ private fun activeIndexFor(lyrics: Lyrics, positionMs: Long): Int {
 }
 
 /** Seek to a tapped synced line and make sure we're playing. */
-private fun jumpTo(timeMs: Long) {
+private fun jumpTo(timeMs: Long, syllableSynced: Boolean) {
     com.music.spotui.di.Haptics.click()
-    // Mirror the playback offset: the line starts when position + offset == timeMs.
-    SongPlayer.seekTo((timeMs - SpicyLyricsPref.playbackOffsetMs).coerceAtLeast(0L))
+    // Fade compensation first, then mirror the playback offset (position + offset == line).
+    val target = seekTargetFor(timeMs, syllableSynced) - SpicyLyricsPref.playbackOffsetMs
+    SongPlayer.seekTo(target.coerceAtLeast(0L))
     if (!SongPlayer.isPlaying()) SongPlayer.play()
 }
 
@@ -331,6 +335,55 @@ private fun LyricLineText(
 }
 
 /**
+ * The credits block under the lyrics: writers, provider and community rows in the
+ * fixed order, each a Text — rows carrying a profile URL open it in the browser.
+ * Sizes follow the spec's tokens (writers 1.0×/0.6α, provider 0.85×/0.5α,
+ * community 0.9×), scaled with the lyrics-size setting.
+ */
+@Composable
+private fun AttributionBlock(
+    attribution: LyricsAttribution,
+    palette: LyricsPalette,
+    baseSize: TextUnit,
+    context: Context,
+) {
+    val fs = baseSize * (SpicyLyricsPref.lyricsSizePercent / 100f)
+    Column(Modifier.padding(top = 24.dp)) {
+        attributionRows(attribution).forEach { row ->
+            val url = row.url
+            val size = when (row.kind) {
+                AttributionRowKind.WRITER -> fs
+                AttributionRowKind.PROVIDER -> fs * 0.85f
+                AttributionRowKind.COMMUNITY -> fs * 0.9f
+            }
+            val alpha = when (row.kind) {
+                AttributionRowKind.WRITER -> 0.6f
+                AttributionRowKind.PROVIDER -> 0.5f
+                AttributionRowKind.COMMUNITY -> 0.6f
+            }
+            val weight = when (row.kind) {
+                AttributionRowKind.WRITER -> FontWeight.SemiBold
+                AttributionRowKind.PROVIDER -> FontWeight.Normal
+                AttributionRowKind.COMMUNITY -> FontWeight.SemiBold
+            }
+            Text(
+                text = row.text,
+                color = palette.highlight.copy(alpha = alpha),
+                fontSize = size,
+                fontWeight = weight,
+                modifier = if (url != null) {
+                    Modifier.clickable {
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                    }
+                } else {
+                    Modifier
+                },
+            )
+        }
+    }
+}
+
+/**
  * The active line when the source has per-syllable timing: words laid out for wrapping,
  * each painted from its syllables — past ones highlight, the current one lerping
  * text → highlight with [sweepFraction], future ones text — and only the word being
@@ -476,6 +529,62 @@ private fun normalizeForCompare(s: String): String = buildString {
 internal fun shouldShowTranslation(translated: String?, enabled: Boolean): Boolean =
     enabled && !translated.isNullOrBlank()
 
+/** Spotify's fade-in after a seek would clip the first syllable; seek that much early. */
+private const val SEEK_FADE_COMPENSATION_MS = 300L
+
+/** Silence between lines that reads as an interlude (spec: 4 s). */
+private const val INTERLUDE_GAP_MS = 4000L
+
+/**
+ * Where a tapped line should seek. The fade compensation only exists for the
+ * syllable sweep; line-timed sources (LRCLIB) must seek exactly to the line or
+ * the player lands inside the previous one.
+ */
+internal fun seekTargetFor(lineStartMs: Long, syllableSynced: Boolean): Long =
+    if (syllableSynced) (lineStartMs - SEEK_FADE_COMPENSATION_MS).coerceAtLeast(0L) else lineStartMs
+
+/**
+ * Show interlude dots between [previous] and [next] only when both carry real
+ * timing and the gap is at least [INTERLUDE_GAP_MS] — a line without [LyricLine.endMs]
+ * has nothing to measure from.
+ */
+internal fun interludeDotsBefore(next: LyricLine, previous: LyricLine): Boolean {
+    val previousEnd = previous.endMs ?: return false
+    return next.timeMs - previousEnd >= INTERLUDE_GAP_MS
+}
+
+/** What kind of credit a row carries; drives its size and weight when rendered. */
+enum class AttributionRowKind { WRITER, PROVIDER, COMMUNITY }
+
+/** One credits line. [url] is set only for tappable community rows; text is never blank. */
+data class AttributionRow(
+    val kind: AttributionRowKind,
+    val text: String,
+    val url: String? = null,
+)
+
+/**
+ * The credits block in the fixed row order — writers, provider, community — omitting
+ * every row with no data (the API forbids empty attribution fields). The provider row
+ * is unconditional: the API's attribution terms require it to always show, even when
+ * the community rows follow.
+ */
+internal fun attributionRows(a: LyricsAttribution): List<AttributionRow> = buildList {
+    val writers = a.songWriters.filter { it.isNotBlank() }
+    if (writers.isNotEmpty()) {
+        add(AttributionRow(AttributionRowKind.WRITER, "Written by " + writers.joinToString(", ")))
+    }
+    if (a.provider.isNotBlank()) {
+        add(AttributionRow(AttributionRowKind.PROVIDER, "Provided by " + a.provider))
+    }
+    a.uploader?.takeIf { it.name.isNotBlank() }?.let {
+        add(AttributionRow(AttributionRowKind.COMMUNITY, "Community lyrics · " + it.name, it.url))
+    }
+    a.maker?.takeIf { it.name.isNotBlank() }?.let {
+        add(AttributionRow(AttributionRowKind.COMMUNITY, "Community lyrics · " + it.name, it.url))
+    }
+}
+
 /** Full-screen lyrics (Spotify's "Lyrics" view). */
 @Composable
 fun LyricsScreen(
@@ -572,25 +681,49 @@ fun LyricsScreen(
                                 modifier = Modifier.padding(bottom = 8.dp),
                             )
                         }
-                        itemsIndexed(l.lines, key = { i, _ -> i }) { i, line ->
-                            LyricLineText(
-                                line = line,
-                                state = lineState(l, i, active),
-                                palette = palette,
-                                fontSize = 24.sp,
-                                position = position,
-                                translation = if (state.showTranslation) state.translations?.getOrNull(i) else null,
-                                onTap = if (l.synced) ({ jumpTo(line.timeMs) }) else null,
-                            )
-                        }
-                        l.provider?.let { p ->
-                            item {
-                                Text(
-                                    stringResource(R.string.lyrics_credential_note, p),
-                                    color = palette.highlight.copy(alpha = 0.8f),
-                                    fontSize = 12.sp,
-                                    modifier = Modifier.padding(top = 24.dp),
+                        for ((i, line) in l.lines.withIndex()) {
+                            if (i > 0 && interludeDotsBefore(line, l.lines[i - 1])) {
+                                item(key = "dots-$i") {
+                                    Text(
+                                        "•••",
+                                        color = palette.highlight.copy(alpha = 0.4f),
+                                        fontSize = 14.sp,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                            item(key = i) {
+                                LyricLineText(
+                                    line = line,
+                                    state = lineState(l, i, active),
+                                    palette = palette,
+                                    fontSize = 24.sp,
+                                    position = position,
+                                    translation = if (state.showTranslation) state.translations?.getOrNull(i) else null,
+                                    onTap = if (l.synced) ({
+                                        jumpTo(line.timeMs, l.sync == SyncType.SYLLABLE)
+                                    }) else null,
                                 )
+                            }
+                        }
+                        val attribution = l.attribution
+                        if (attribution != null) {
+                            // The attribution block carries the provider itself; the generic
+                            // note would credit the same source twice.
+                            item(key = "credits") {
+                                AttributionBlock(attribution, palette, 24.sp, context)
+                            }
+                        } else {
+                            l.provider?.let { p ->
+                                item {
+                                    Text(
+                                        stringResource(R.string.lyrics_credential_note, p),
+                                        color = palette.highlight.copy(alpha = 0.8f),
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(top = 24.dp),
+                                    )
+                                }
                             }
                         }
                     }
