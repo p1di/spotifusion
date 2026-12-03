@@ -101,6 +101,7 @@ import com.music.spotui.data.preferences.getLyricTranslateLang
 import com.music.spotui.data.preferences.isLyricsExtraSources
 import com.music.spotui.data.preferences.setLyricsExtraSources
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.ui.components.LyricsArtBackground
 import com.music.spotui.ui.components.rememberFrameClock
 import com.music.spotui.ui.viewmodel.LyricsViewModel
 import app.myspoti.engine.R
@@ -605,140 +606,148 @@ fun LyricsScreen(
     val targetLanguage = getLyricTranslateLang(context).ifBlank { Locale.getDefault().language.ifBlank { "en" } }
     var menu by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(bg)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-    ) {
-        // ── Header: close, title / artist, more ──
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp),
+    Box(Modifier.fillMaxSize()) {
+        // Palette colour under the artwork; the art layer renders nothing when the
+        // dynamic background is off, so this colour always shows through.
+        Box(Modifier.fillMaxSize().background(bg))
+        LyricsArtBackground(
+            coverUrl = com.music.spotui.di.Graph.currentSongState.coverUri.value,
+            blurPx = SpicyLyricsPref.blurPx,
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
+                .statusBarsPadding()
+                .navigationBarsPadding(),
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.size(48.dp).clickable(
-                    interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClose,
-                ),
+            // ── Header: close, title / artist, more ──
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp),
             ) {
-                Icon(Icons.Default.KeyboardArrowDown, contentDescription = stringResource(R.string.lyrics_fullscreen_close_button_readout_value), tint = palette.highlight, modifier = Modifier.size(32.dp))
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
-                Text(title, color = palette.highlight, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(artist, color = palette.highlight.copy(alpha = 0.75f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Box {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.size(48.dp).clickable(
-                        interactionSource = remember { MutableInteractionSource() }, indication = null,
-                    ) { menu = true },
+                        interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClose,
+                    ),
                 ) {
-                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.content_description_context_menu), tint = palette.highlight)
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = stringResource(R.string.lyrics_fullscreen_close_button_readout_value), tint = palette.highlight, modifier = Modifier.size(32.dp))
                 }
-                LyricsMenu(
-                    expanded = menu,
-                    onDismiss = { menu = false },
-                    canTranslate = state is LyricsViewModel.State.Loaded,
-                    translating = (state as? LyricsViewModel.State.Loaded)?.showTranslation == true,
-                    onTranslate = { vm.toggleTranslation(targetLanguage) },
-                    onReload = { SongPlayer.currentLyricsTrack()?.let { vm.load(it, force = true) } },
-                )
-            }
-        }
-
-        when (state) {
-            is LyricsViewModel.State.Loading ->
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = palette.highlight)
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                    Text(title, color = palette.highlight, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(artist, color = palette.highlight.copy(alpha = 0.75f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-            is LyricsViewModel.State.NotFound ->
-                Box(Modifier.weight(1f).fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Text(stringResource(R.string.lyrics_fullscreen_no_lyrics_error_version_two), color = palette.highlight, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                }
-            is LyricsViewModel.State.Loaded -> {
-                val l = state.lyrics
-                // Translation is requested by onTranslate; do not upload lyrics on screen entry.
-                val active by remember(l) { derivedStateOf { activeIndexFor(l, position()) } }
-                val listState = rememberLazyListState()
-                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                    val offsetPx = with(LocalDensity.current) { (maxHeight * 0.28f).roundToPx() }
-                    AutoFollow(listState, active, offsetPx, enabled = l.synced)
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(24.dp, 8.dp, 24.dp, 48.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                Box {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(48.dp).clickable(
+                            interactionSource = remember { MutableInteractionSource() }, indication = null,
+                        ) { menu = true },
                     ) {
-                        if (!l.synced) item {
-                            Text(
-                                stringResource(R.string.lyrics_fullscreen_unsynced),
-                                color = palette.highlight.copy(alpha = 0.8f),
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(bottom = 8.dp),
-                            )
-                        }
-                        for ((i, line) in l.lines.withIndex()) {
-                            if (i > 0 && interludeDotsBefore(line, l.lines[i - 1])) {
-                                item(key = "dots-$i") {
-                                    Text(
-                                        "•••",
-                                        color = palette.highlight.copy(alpha = 0.4f),
-                                        fontSize = 14.sp,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.fillMaxWidth(),
+                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.content_description_context_menu), tint = palette.highlight)
+                    }
+                    LyricsMenu(
+                        expanded = menu,
+                        onDismiss = { menu = false },
+                        canTranslate = state is LyricsViewModel.State.Loaded,
+                        translating = (state as? LyricsViewModel.State.Loaded)?.showTranslation == true,
+                        onTranslate = { vm.toggleTranslation(targetLanguage) },
+                        onReload = { SongPlayer.currentLyricsTrack()?.let { vm.load(it, force = true) } },
+                    )
+                }
+            }
+
+            when (state) {
+                is LyricsViewModel.State.Loading ->
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = palette.highlight)
+                    }
+                is LyricsViewModel.State.NotFound ->
+                    Box(Modifier.weight(1f).fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                        Text(stringResource(R.string.lyrics_fullscreen_no_lyrics_error_version_two), color = palette.highlight, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    }
+                is LyricsViewModel.State.Loaded -> {
+                    val l = state.lyrics
+                    // Translation is requested by onTranslate; do not upload lyrics on screen entry.
+                    val active by remember(l) { derivedStateOf { activeIndexFor(l, position()) } }
+                    val listState = rememberLazyListState()
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                        val offsetPx = with(LocalDensity.current) { (maxHeight * 0.28f).roundToPx() }
+                        AutoFollow(listState, active, offsetPx, enabled = l.synced)
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(24.dp, 8.dp, 24.dp, 48.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            if (!l.synced) item {
+                                Text(
+                                    stringResource(R.string.lyrics_fullscreen_unsynced),
+                                    color = palette.highlight.copy(alpha = 0.8f),
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            }
+                            for ((i, line) in l.lines.withIndex()) {
+                                if (i > 0 && interludeDotsBefore(line, l.lines[i - 1])) {
+                                    item(key = "dots-$i") {
+                                        Text(
+                                            "•••",
+                                            color = palette.highlight.copy(alpha = 0.4f),
+                                            fontSize = 14.sp,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                                item(key = i) {
+                                    LyricLineText(
+                                        line = line,
+                                        state = lineState(l, i, active),
+                                        palette = palette,
+                                        fontSize = 24.sp,
+                                        position = position,
+                                        translation = if (state.showTranslation) state.translations?.getOrNull(i) else null,
+                                        onTap = if (l.synced) ({
+                                            jumpTo(line.timeMs, l.sync == SyncType.SYLLABLE)
+                                        }) else null,
                                     )
                                 }
                             }
-                            item(key = i) {
-                                LyricLineText(
-                                    line = line,
-                                    state = lineState(l, i, active),
-                                    palette = palette,
-                                    fontSize = 24.sp,
-                                    position = position,
-                                    translation = if (state.showTranslation) state.translations?.getOrNull(i) else null,
-                                    onTap = if (l.synced) ({
-                                        jumpTo(line.timeMs, l.sync == SyncType.SYLLABLE)
-                                    }) else null,
-                                )
-                            }
-                        }
-                        val attribution = l.attribution
-                        if (attribution != null) {
-                            // The attribution block carries the provider itself; the generic
-                            // note would credit the same source twice.
-                            item(key = "credits") {
-                                AttributionBlock(attribution, palette, 24.sp, context)
-                            }
-                        } else {
-                            l.provider?.let { p ->
-                                item {
-                                    Text(
-                                        stringResource(R.string.lyrics_credential_note, p),
-                                        color = palette.highlight.copy(alpha = 0.8f),
-                                        fontSize = 12.sp,
-                                        modifier = Modifier.padding(top = 24.dp),
-                                    )
+                            val attribution = l.attribution
+                            if (attribution != null) {
+                                // The attribution block carries the provider itself; the generic
+                                // note would credit the same source twice.
+                                item(key = "credits") {
+                                    AttributionBlock(attribution, palette, 24.sp, context)
+                                }
+                            } else {
+                                l.provider?.let { p ->
+                                    item {
+                                        Text(
+                                            stringResource(R.string.lyrics_credential_note, p),
+                                            color = palette.highlight.copy(alpha = 0.8f),
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(top = 24.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                    val sameLanguage = state.sourceLanguage?.substringBefore('-')
+                        ?.equals(targetLanguage.substringBefore('-'), ignoreCase = true) == true
+                    LyricsControls(
+                        palette = palette,
+                        position = position,
+                        showTranslate = state.translationChecked && !sameLanguage,
+                        translationActive = state.showTranslation,
+                        translating = state.translating && state.translationRequested,
+                        onTranslate = { vm.toggleTranslation(targetLanguage) },
+                        onShare = { shareLyrics(context, title, artist, l.lines.getOrNull(active)?.text) },
+                    )
                 }
-                val sameLanguage = state.sourceLanguage?.substringBefore('-')
-                    ?.equals(targetLanguage.substringBefore('-'), ignoreCase = true) == true
-                LyricsControls(
-                    palette = palette,
-                    position = position,
-                    showTranslate = state.translationChecked && !sameLanguage,
-                    translationActive = state.showTranslation,
-                    translating = state.translating && state.translationRequested,
-                    onTranslate = { vm.toggleTranslation(targetLanguage) },
-                    onShare = { shareLyrics(context, title, artist, l.lines.getOrNull(active)?.text) },
-                )
             }
         }
     }
