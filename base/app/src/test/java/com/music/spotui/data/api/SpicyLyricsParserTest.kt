@@ -59,6 +59,14 @@ class SpicyLyricsParserTest {
     }
 
     @Test
+    fun wordSyncedReflectsSyllableTimings() {
+        // Spicy fills `syllables`, never `words` — the flag must still report true,
+        // or the resolver log claims word sync is absent on the one source that has it.
+        assertTrue(requireNotNull(rick).wordSynced)
+        assertTrue(requireNotNull(shallow).wordSynced)
+    }
+
+    @Test
     fun backgroundVocalsAttachToTheirLeadLine() {
         val lyrics = requireNotNull(weeknd)
         val withBg = lyrics.lines.filter { it.background.isNotEmpty() }

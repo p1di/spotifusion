@@ -93,7 +93,12 @@ data class Lyrics(
     val syncType: SyncType? = null,
 ) {
     val isEmpty: Boolean get() = lines.isEmpty()
-    val wordSynced: Boolean get() = lines.any { it.words != null }
+
+    /**
+     * True when any line carries per-word timing — either representation: `words`
+     * (Spotify/NetEase karaoke) or `syllables` (Spicy Lyrics sweep).
+     */
+    val wordSynced: Boolean get() = lines.any { it.words != null || it.syllables != null }
 
     /** The precision this payload actually carries, whether or not the source declared it. */
     val sync: SyncType
