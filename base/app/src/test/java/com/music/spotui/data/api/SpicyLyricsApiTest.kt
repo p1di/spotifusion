@@ -89,6 +89,26 @@ class SpicyLyricsApiTest {
     }
 
     @Test
+    fun capturedErrorEnvelopesMapByStatus() {
+        // Real captures (base/app/src/test/resources/spicy/). The API reports
+        // ratelimit-limit 60 with retry-after 3 — the header is what reaches the cache.
+        val notFound = fixture("error_404_lyrics_not_found.json")
+        val rateLimited = fixture("error_429_rate_limited.json")
+        assertTrue(notFound.contains("\"lyrics_not_found\""))
+        assertTrue(rateLimited.contains("\"rate_limited\""))
+        assertEquals(SpicyLyricsApi.Outcome.NoSync, SpicyLyricsApi.mapHttp(404, notFound, null))
+        val limited = SpicyLyricsApi.mapHttp(429, rateLimited, "3") as SpicyLyricsApi.Outcome.Unavailable
+        assertEquals(SpicyLyricsApi.Reason.RATE_LIMITED, limited.reason)
+        assertEquals(3L, limited.retryAfterSec)
+        // The 429 capture documents the window; a header-less 429 still degrades to a floor.
+        assertTrue(fixture("error_429_headers.txt").contains("ratelimit-limit: 60"))
+    }
+
+    private fun fixture(name: String): String =
+        requireNotNull(javaClass.getResourceAsStream("/spicy/$name")) { "missing fixture $name" }
+            .bufferedReader().use { it.readText() }
+
+    @Test
     fun http5xxMapsToNetwork() {
         val outcome = SpicyLyricsApi.mapHttp(503, null, null)
         assertEquals(

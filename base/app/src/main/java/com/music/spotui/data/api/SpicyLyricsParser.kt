@@ -12,10 +12,15 @@ import org.json.JSONObject
  * Parser for `GET https://api.spicylyrics.org/v1/lyrics/{id}`.
  *
  * Shape, verified against captured responses (base/app/src/test/resources/spicy/):
- * `Body.Type` is `Syllable` | `Line` | `Static`; `Body.Content[]` holds one object per
- * line — `{Type, OppositeAligned, Lead, Background[]}` — and `Lead` carries
- * `{StartTime, EndTime, Syllables[]}` in **seconds** (floats). `Static` returns null so
- * the resolver falls through to Spotify/LRCLIB, exactly as the spec requires.
+ * `Body.Type` is `Syllable` | `Line` | `Static`.
+ * - `Syllable`: `Body.Content[]` holds `{Type, OppositeAligned, Lead, Background[]}`;
+ *   `Lead` carries `{StartTime, EndTime, TransliteratedText, Syllables[]}` in **seconds**
+ *   (floats), and romanization lives on the syllables (`TransliteratedText`,
+ *   `TransliteratedIsPartOfWord`).
+ * - `Line`: `Body.Content[]` items are **flat** — `{Type, OppositeAligned, Text,
+ *   StartTime, EndTime, TransliteratedText}` with no `Lead` wrapper.
+ * - `Static`: `Body.Lines[]` of `{Text}` and no `Content`; returns null so the resolver
+ *   falls through to Spotify/LRCLIB, exactly as the spec requires.
  */
 internal object SpicyLyricsParser {
 
@@ -33,7 +38,10 @@ internal object SpicyLyricsParser {
         val lines = ArrayList<LyricLine>(content.length())
         for (i in 0 until content.length()) {
             val part = content.optJSONObject(i) ?: continue
-            val lead = part.optJSONObject("Lead") ?: continue
+            // Syllable bodies wrap each line in "Lead"; Line bodies are flat — the
+            // text and times sit directly on the Content item (verified against the
+            // captured Line payload, yoasobi_yorunikakeru_line.json).
+            val lead = part.optJSONObject("Lead") ?: part
             val line = readLine(lead) ?: continue
             lines.add(
                 line.copy(
@@ -86,14 +94,21 @@ internal object SpicyLyricsParser {
         val out = ArrayList<LyricSyllable>(array.length())
         for (i in 0 until array.length()) {
             val s = array.optJSONObject(i) ?: continue
+            val partOfWord = s.optBoolean("IsPartOfWord", false)
             out.add(
                 LyricSyllable(
                     text = s.optString("Text"),
                     startMs = seconds(s.optDouble("StartTime")),
                     endMs = seconds(s.optDouble("EndTime")),
-                    isPartOfWord = s.optBoolean("IsPartOfWord", false),
+                    isPartOfWord = partOfWord,
                     transliterated = s.optString("TransliteratedText").trim().ifEmpty { null },
-                    transliteratedIsPartOfWord = s.optBoolean("TransliteratedIsPartOfWord", false),
+                    // The extension falls back to IsPartOfWord when the romanization
+                    // flag is missing, so a romanized syllable stays glued to the word.
+                    transliteratedIsPartOfWord = if (s.has("TransliteratedIsPartOfWord")) {
+                        s.optBoolean("TransliteratedIsPartOfWord")
+                    } else {
+                        partOfWord
+                    },
                 ),
             )
         }

@@ -233,8 +233,12 @@ private fun LyricLineText(
     val fs = fontSize * (SpicyLyricsPref.lyricsSizePercent / 100f)
 
     // Romanization: REPLACE swaps the lead, UNDER_LINE adds a row, OFF does nothing.
+    // Real payloads carry it per syllable; line-level text exists only for some
+    // sources, so the line-level string is the fallback, not the primary.
     val romanMode = SpicyLyricsPref.romanization
+    val syllableRoman = remember(line.syllables) { line.syllables?.let(::syllableRomanizationPieces).orEmpty() }
     val romanized = romanizedLineText(line.text, line.transliterated)
+        ?: syllableRoman.takeIf { it.isNotEmpty() }?.joinToString("") { it.text }
     val replaceMode = romanMode == SpicyLyricsPref.Romanization.REPLACE
     val replaceLead = replaceMode && romanized != null
     val leadText = if (replaceMode && romanized != null) romanized else line.text
@@ -258,14 +262,20 @@ private fun LyricLineText(
     Column(modifier, horizontalAlignment = if (duet) Alignment.End else Alignment.Start) {
         val syllables = line.syllables
         val words = line.words
+        val perSyllableRoman = syllableRoman.isNotEmpty()
         when {
-            // REPLACE with line-level romanization but no per-syllable pieces cannot
-            // sweep faithfully — render the romanized lead as plain text instead.
-            state == 0 && syllables != null &&
-                !(replaceLead && syllables.none { it.transliterated != null }) ->
+            // REPLACE with per-syllable romanization sweeps the romanized pieces in
+            // place of the lead, keeping the line's timing; line-level-only REPLACE
+            // cannot sweep, so it renders the romanized lead as plain text.
+            state == 0 && syllables != null && !replaceMode ->
                 SyllableSweepLine(
                     syllables, palette, fs, position,
-                    substitute = replaceLead, rightAligned = duet,
+                    substitute = false, rightAligned = duet,
+                )
+            state == 0 && syllables != null && replaceMode && perSyllableRoman ->
+                SyllableSweepLine(
+                    syllables, palette, fs, position,
+                    substitute = true, rightAligned = duet,
                 )
             state == 0 && words != null && !replaceLead -> {
                 // Only this line follows the clock: count of words already sung.
@@ -521,6 +531,36 @@ private fun normalizeForCompare(s: String): String = buildString {
             else -> append(c.lowercaseChar())
         }
     }
+}
+
+/** One romanized piece of a syllable line: its text and the window it covers. */
+internal data class RomanizedPiece(val text: String, val startMs: Long, val endMs: Long)
+
+/**
+ * Compose the romanization row of a syllable line from its pieces, ported from the
+ * extension's `AppendSyllableRomanization`: a syllable with no romanization falls back
+ * to its own text; word breaks follow the *romanization's* flags (a snippet glued while
+ * `TransliteratedIsPartOfWord`), and a piece starting a new word gets a leading space.
+ * Null-safe empty list when no syllable carries romanization, or when the composed row
+ * only repeats the line (the suppression rule).
+ */
+internal fun syllableRomanizationPieces(syllables: List<LyricSyllable>): List<RomanizedPiece> {
+    if (syllables.isEmpty()) return emptyList()
+    if (syllables.none { !it.transliterated.isNullOrBlank() }) return emptyList()
+    val original = syllables.joinToString("") { it.text }
+    val pieces = ArrayList<RomanizedPiece>(syllables.size)
+    var gluedToPrevious = false
+    for (s in syllables) {
+        val raw = s.transliterated ?: s.text
+        val text = raw.trim()
+        val startsWord = !gluedToPrevious || raw.firstOrNull()?.isWhitespace() == true
+        gluedToPrevious = s.transliteratedIsPartOfWord && !raw.lastOrNull().let { it != null && it.isWhitespace() }
+        if (text.isEmpty()) continue
+        pieces.add(RomanizedPiece(if (pieces.isNotEmpty() && startsWord) " $text" else text, s.startMs, s.endMs))
+    }
+    if (pieces.isEmpty()) return emptyList()
+    if (normalizeForCompare(pieces.joinToString("") { it.text }) == normalizeForCompare(original)) return emptyList()
+    return pieces
 }
 
 /**

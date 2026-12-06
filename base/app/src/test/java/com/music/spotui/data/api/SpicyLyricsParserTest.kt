@@ -124,11 +124,27 @@ class SpicyLyricsParserTest {
     }
 
     @Test
+    fun capturedLineSyncParsesFlatContent() {
+        // Real capture: Line bodies put Text/StartTime/EndTime directly on the
+        // Content item — there is no Lead object (unlike Syllable bodies).
+        val lyrics = requireNotNull(SpicyLyricsParser.parse(fixture("yoasobi_yorunikakeru_line.json")))
+        assertEquals(SyncType.LINE, lyrics.sync)
+        assertEquals(58, lyrics.lines.size)
+        val first = lyrics.lines[0]
+        assertEquals("沈むように溶けてゆくように", first.text)
+        assertEquals(1441L, first.timeMs)
+        assertEquals(6524L, first.endMs)
+        assertNull(first.syllables)
+        assertEquals("Apple Music", requireNotNull(lyrics.attribution).provider)
+    }
+
+    @Test
     fun lineSyncTypeMapsToLineTiming() {
+        // Synthetic Line body in the real flat shape.
         val body = """
             {"Body":{"Type":"Line","source":"spicy_lyrics","Content":[
-              {"Type":"Vocal","OppositeAligned":true,
-               "Lead":{"StartTime":1.5,"EndTime":3.0,"TransliteratedText":"romaji line"}}]},"Status":200}
+              {"Type":"Vocal","OppositeAligned":true,"Text":"romaji line",
+               "StartTime":1.5,"EndTime":3.0,"TransliteratedText":"romaji line"}]},"Status":200}
         """.trimIndent()
         val lyrics = requireNotNull(SpicyLyricsParser.parse(body))
         assertEquals(SyncType.LINE, lyrics.sync)
@@ -136,8 +152,32 @@ class SpicyLyricsParserTest {
         assertEquals(1500L, line.timeMs)
         assertEquals(3000L, line.endMs)
         assertNull(line.syllables)
-        assertEquals("romaji line", line.transliterated)
+        assertNull(line.transliterated) // repeats the line: suppressed
         assertTrue(line.oppositeAligned)
+    }
+
+    @Test
+    fun capturedStaticPayloadFallsThrough() {
+        // Real capture: Static bodies have Body.Lines[].Text and no Content at all.
+        val lyrics = SpicyLyricsParser.parse(fixture("straykids_godsmenu_static.json"))
+        assertNull(lyrics)
+    }
+
+    @Test
+    fun capturedSyllableRomanizationIsPerSyllable() {
+        // Real capture: the romanization lives on the syllables — the Lead has no
+        // TransliteratedText of its own — which is why the renderer must compose
+        // the row from pieces rather than read a single line-level string.
+        val lyrics = requireNotNull(SpicyLyricsParser.parse(fixture("creepynuts_blingbangbangborn.json")))
+        assertEquals(SyncType.SYLLABLE, lyrics.sync)
+        assertEquals(53, lyrics.lines.size)
+        assertNull(lyrics.lines[0].transliterated)
+        val pieces = lyrics.lines.filter { l -> requireNotNull(l.syllables).any { it.transliterated != null } }
+        assertEquals(40, pieces.size)
+        val firstPiece = requireNotNull(pieces[0].syllables)[0]
+        assertEquals("チー", firstPiece.text)
+        assertEquals("chii", firstPiece.transliterated)
+        assertTrue(firstPiece.transliteratedIsPartOfWord)
     }
 
     @Test
