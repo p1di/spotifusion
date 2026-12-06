@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+import com.music.spotui.data.entity.LyricLine
 import com.music.spotui.data.entity.LyricSyllable
 
 /**
@@ -72,12 +73,31 @@ class LyricsRowsTest {
     fun syllableRomanizationSuppressedWhenItOnlyRepeatsTheLine() {
         val same = listOf(
             LyricSyllable("Hel", 0, 100, isPartOfWord = true, transliterated = "Hel", transliteratedIsPartOfWord = true),
-            LyricSyllable("lo", 100, 200, isPartOfWord = false, transliterated = "lo", transliteratedIsPartOfWord = false),
+            LyricSyllable("Lo", 100, 200, isPartOfWord = false, transliterated = "Lo", transliteratedIsPartOfWord = false),
         )
         assertTrue(syllableRomanizationPieces(same).isEmpty())
         assertTrue(syllableRomanizationPieces(emptyList()).isEmpty())
         // No transliteration anywhere: nothing to compose.
         val plain = listOf(LyricSyllable("Hi", 0, 100, isPartOfWord = false))
         assertTrue(syllableRomanizationPieces(plain).isEmpty())
+    }
+
+    @Test
+    fun lazyItemIndexCountsTheDotsInsertedBeforeEachLine() {
+        // AutoFollow scrolls by Lazy item index, but `active` is a line index. Each
+        // interlude-dot item before a line shifts that line one slot down.
+        val lines = listOf(
+            LyricLine(timeMs = 0, text = "one", endMs = 2000),
+            LyricLine(timeMs = 8000, text = "two", endMs = 10000),   // dots before this
+            LyricLine(timeMs = 12000, text = "three", endMs = 14000), // no gap
+            LyricLine(timeMs = 20000, text = "four", endMs = 22000),  // dots before this
+        )
+        assertEquals(0, lazyItemIndexForLine(lines, 0))
+        assertEquals(2, lazyItemIndexForLine(lines, 1)) // line 0, dots, line 1
+        assertEquals(3, lazyItemIndexForLine(lines, 2))
+        assertEquals(5, lazyItemIndexForLine(lines, 3))
+        // Out-of-range requests stay put rather than throwing.
+        assertEquals(0, lazyItemIndexForLine(lines, -1))
+        assertEquals(5, lazyItemIndexForLine(lines, 99))
     }
 }

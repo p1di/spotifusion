@@ -149,8 +149,12 @@ internal object SpicyLyricsParser {
         val community = payload.optJSONObject("UploadAttribution")
         val uploader = community?.optJSONObject("Uploader")?.toLink()
         val maker = community?.optJSONObject("Maker")?.toLink()
-        val provider = providerFor(payload.optString("source"))
-        if (writers.isEmpty() && uploader == null && maker == null) return null
+        // The API's attribution terms require the provider to always be shown, even when
+        // there are no writers and no community upload — so a payload always yields an
+        // attribution when its source is known (never a blank block: provider is the floor).
+        val source = payload.optString("source")
+        val provider = providerFor(source)
+        if (writers.isEmpty() && uploader == null && maker == null && source.isBlank()) return null
         return LyricsAttribution(provider = provider, songWriters = writers, uploader = uploader, maker = maker)
     }
 

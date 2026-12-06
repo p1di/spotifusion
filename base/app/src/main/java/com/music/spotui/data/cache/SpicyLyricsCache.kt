@@ -60,11 +60,12 @@ internal class SpicyLyricsCache(
         write(trackKey, raw = null, retryAt = now() + NO_SYNC_TTL_MS, noSync = true)
 
     /**
-     * Back off after a failure. [retryAfterSec] is the server's `Retry-After` (429) and is
-     * honored as-is; without one we wait [MIN_RETRY_SEC] so an outage doesn't hammer the API.
+     * Back off after a failure. A positive [retryAfterSec] — the server's `Retry-After` (429)
+     * — is honored as-is; a `0`, a negative value or no header at all falls back to
+     * [MIN_RETRY_SEC], so a broken header can never switch the rate-limit defense off.
      */
     fun writeFailure(trackKey: String, retryAfterSec: Long?) {
-        val waitSec = retryAfterSec ?: MIN_RETRY_SEC
+        val waitSec = retryAfterSec?.takeIf { it > 0 } ?: MIN_RETRY_SEC
         write(trackKey, raw = null, retryAt = now() + waitSec * 1000, noSync = false)
     }
 

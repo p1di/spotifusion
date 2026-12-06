@@ -102,4 +102,18 @@ class SpicyLyricsCacheTest {
         // A corrupt entry must read as "nothing" (caller may fetch), never throw.
         assertNull(cache.read("track-z"))
     }
+
+    @Test
+    fun zeroOrNegativeRetryAfterStillBacksOff() {
+        // A proxy (or a broken clock) can send Retry-After: 0 / -1. Treating that
+        // literally disables the cache's rate-limit defense entirely, so a failure
+        // always backs off for at least the floor.
+        cache.writeFailure("track-zero", retryAfterSec = 0)
+        cache.writeFailure("track-neg", retryAfterSec = -5)
+        val zero = cache.read("track-zero") as SpicyLyricsCache.Entry.Miss
+        val neg = cache.read("track-neg") as SpicyLyricsCache.Entry.Miss
+        assertEquals(nowMs + SpicyLyricsCache.MIN_RETRY_SEC * 1000, zero.retryAtMs)
+        assertEquals(nowMs + SpicyLyricsCache.MIN_RETRY_SEC * 1000, neg.retryAtMs)
+        assertFalse(zero.noSync)
+    }
 }

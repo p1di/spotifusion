@@ -185,7 +185,13 @@ private fun rememberLyricsState(vm: LyricsViewModel, title: String, artist: Stri
  * pauses the follow for 3 s.
  */
 @Composable
-private fun AutoFollow(listState: LazyListState, activeIndex: Int, offsetPx: Int, enabled: Boolean) {
+private fun AutoFollow(
+    listState: LazyListState,
+    activeIndex: Int,
+    itemIndex: (Int) -> Int,
+    offsetPx: Int,
+    enabled: Boolean,
+) {
     var userScrollAt by remember { mutableLongStateOf(0L) }
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect {
@@ -196,7 +202,7 @@ private fun AutoFollow(listState: LazyListState, activeIndex: Int, offsetPx: Int
         if (!enabled || activeIndex < 0) return@LaunchedEffect
         val wait = 3000 - (System.currentTimeMillis() - userScrollAt)
         if (wait > 0) delay(wait)
-        listState.animateScrollToItem(activeIndex, -offsetPx)
+        listState.animateScrollToItem(itemIndex(activeIndex), -offsetPx)
     }
 }
 
@@ -318,15 +324,21 @@ private fun LyricLineText(
             )
         }
         if (romanized != null && romanMode == SpicyLyricsPref.Romanization.UNDER_LINE) {
-            Text(
-                text = romanized,
-                color = color.copy(alpha = color.alpha * 0.65f),
-                fontSize = fs * 0.6f,
-                lineHeight = fs * 0.6f * 1.25f,
-                fontWeight = FontWeight.Normal,
-                textAlign = rowAlign,
-                modifier = Modifier.padding(top = 2.dp).then(rowModifier),
-            )
+            if (perSyllableRoman && state == 0) {
+                // The active syllable line's row follows its own pieces, lit piece by
+                // piece off the same clock (spec: pieces share the sweep position).
+                RomanizedSweepRow(syllableRoman, palette, fs * 0.6f, position, rowModifier, rowAlign)
+            } else {
+                Text(
+                    text = romanized,
+                    color = color.copy(alpha = color.alpha * 0.65f),
+                    fontSize = fs * 0.6f,
+                    lineHeight = fs * 0.6f * 1.25f,
+                    fontWeight = FontWeight.Normal,
+                    textAlign = rowAlign,
+                    modifier = Modifier.padding(top = 2.dp).then(rowModifier),
+                )
+            }
         }
         AnimatedVisibility(
             visible = !shownTranslation.isNullOrBlank(),
@@ -336,10 +348,48 @@ private fun LyricLineText(
             Text(
                 text = shownTranslation.orEmpty(),
                 color = color.copy(alpha = color.alpha * 0.7f),
-                fontSize = 15.sp,
+                // Scales with the lyrics-size setting (0.62× the lead), like the other rows.
+                fontSize = fs * 0.62f,
                 fontWeight = FontWeight.Normal,
                 textAlign = rowAlign,
                 modifier = Modifier.padding(top = 2.dp).then(rowModifier),
+            )
+        }
+    }
+}
+
+/**
+ * The romanization row while its line is sung: every piece is a word-level item so it
+ * wraps like the lead and lights over its own syllable's window with [sweepFraction] —
+ * the piece-level twin of [SyllableSweepLine], at the row's smaller size.
+ */
+@Composable
+private fun RomanizedSweepRow(
+    pieces: List<RomanizedPiece>,
+    palette: LyricsPalette,
+    fontSize: TextUnit,
+    position: () -> Long,
+    modifier: Modifier = Modifier,
+    align: TextAlign,
+) {
+    val p = position()
+    FlowRow(modifier = modifier.padding(top = 2.dp)) {
+        pieces.forEach { piece ->
+            val raw = piece.text
+            val startsWord = raw.startsWith(" ")
+            val text = buildAnnotatedString {
+                val c = if (p < piece.startMs) palette.text.copy(alpha = 0.65f)
+                else lerp(palette.text, palette.highlight, sweepFraction(p, piece.startMs, piece.endMs))
+                    .copy(alpha = 0.65f)
+                withStyle(SpanStyle(color = c)) { append(raw.trim()) }
+            }
+            Text(
+                text = text,
+                fontSize = fontSize,
+                lineHeight = fontSize * 1.25f,
+                fontWeight = FontWeight.Normal,
+                textAlign = align,
+                modifier = Modifier.padding(start = if (startsWord) 4.dp else 0.dp),
             )
         }
     }
@@ -594,6 +644,22 @@ internal fun interludeDotsBefore(next: LyricLine, previous: LyricLine): Boolean 
     return next.timeMs - previousEnd >= INTERLUDE_GAP_MS
 }
 
+/**
+ * The Lazy item index of [lineIndex], counting the interlude-dot items the lyrics list
+ * inserts before gapped lines. Auto-follow needs this because it scrolls by item index
+ * while the active line is a line index — without it every gap pushes the view up one row.
+ */
+internal fun lazyItemIndexForLine(lines: List<LyricLine>, lineIndex: Int): Int {
+    if (lines.isEmpty()) return 0
+    val target = lineIndex.coerceIn(0, lines.lastIndex)
+    if (target == 0) return 0
+    var dots = 0
+    for (i in 1..target) {
+        if (interludeDotsBefore(lines[i], lines[i - 1])) dots++
+    }
+    return target + dots
+}
+
 /** What kind of credit a row carries; drives its size and weight when rendered. */
 enum class AttributionRowKind { WRITER, PROVIDER, COMMUNITY }
 
@@ -714,7 +780,7 @@ fun LyricsScreen(
                     val listState = rememberLazyListState()
                     BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                         val offsetPx = with(LocalDensity.current) { (maxHeight * 0.28f).roundToPx() }
-                        AutoFollow(listState, active, offsetPx, enabled = l.synced)
+                        AutoFollow(listState, active, { lazyItemIndexForLine(l.lines, it) }, offsetPx, enabled = l.synced)
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),

@@ -876,6 +876,11 @@ private fun SpicyLyricsSection() {
                 singleLine = true,
                 textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 14.sp),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(com.music.spotui.ui.theme.AppAccent),
+                // The key is a user secret (spec: masked field) — never shown in plaintext.
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
+                ),
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(8.dp))
@@ -934,12 +939,15 @@ private fun SpicyLyricsSection() {
                 .padding(top = 8.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .clickable {
-                    ctx.startActivity(
-                        android.content.Intent(
-                            android.content.Intent.ACTION_VIEW,
-                            android.net.Uri.parse("https://developers.spicylyrics.org"),
-                        ),
-                    )
+                    // No browser installed: the link is a convenience, never a crash.
+                    runCatching {
+                        ctx.startActivity(
+                            android.content.Intent(
+                                android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse("https://developers.spicylyrics.org"),
+                            ),
+                        )
+                    }
                 }
                 .padding(horizontal = 4.dp, vertical = 2.dp),
         )
@@ -982,7 +990,7 @@ private fun SpicyLyricsSection() {
     )
     SpicyValueRow(
         title = stringResource(R.string.spicy_offset),
-        options = listOf(-500, -250, -100, 0, 100, 250, 500),
+        options = listOf(-5000, -2000, -1000, -500, -250, 0, 250, 500, 1000, 2000, 5000),
         selected = com.music.spotui.data.preferences.SpicyLyricsPref.playbackOffsetMs,
         label = { if (it == 0) "0 ms" else "${if (it > 0) "+" else ""}$it ms" },
         onSelect = { com.music.spotui.data.preferences.SpicyLyricsPref.setPlaybackOffsetMs(ctx, it) },

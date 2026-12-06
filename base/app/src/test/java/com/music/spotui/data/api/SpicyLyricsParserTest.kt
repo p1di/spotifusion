@@ -19,6 +19,24 @@ class SpicyLyricsParserTest {
         requireNotNull(javaClass.getResourceAsStream("/spicy/$name")) { "missing fixture $name" }
             .bufferedReader().use { it.readText() }
 
+    @Test
+    fun providerIsCreditedEvenWithoutWritersOrUploader() {
+        // The ToS requires the provider to always be shown. A sync whose payload carries
+        // no SongWriters and no UploadAttribution must still credit its source.
+        val body = """
+            {"Body":{"Type":"Syllable","source":"spicy_lyrics","Content":[
+              {"Type":"Vocal","OppositeAligned":false,
+               "Lead":{"StartTime":1.0,"EndTime":2.0,
+                 "Syllables":[{"Text":"Hi","StartTime":1.0,"EndTime":2.0,"IsPartOfWord":false}]}}]},"Status":200}
+        """.trimIndent()
+        val lyrics = requireNotNull(SpicyLyricsParser.parse(body))
+        assertEquals("Spicy Lyrics", lyrics.provider)
+        assertEquals("Spicy Lyrics", requireNotNull(lyrics.attribution).provider)
+        // Nothing invented: no writers, no community links.
+        assertTrue(requireNotNull(lyrics.attribution).songWriters.isEmpty())
+        assertNull(lyrics.attribution!!.uploader)
+    }
+
     private val rick = SpicyLyricsParser.parse(fixture("rick-astley_rick-astley.json"))
     private val weeknd = SpicyLyricsParser.parse(fixture("theweeknd_blindinglights.json"))
     private val shallow = SpicyLyricsParser.parse(fixture("ladygaga-bradleycooper_shallow.json"))

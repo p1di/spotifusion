@@ -95,7 +95,14 @@ object LyricsApi {
     }
 
     private suspend fun resolve(track: Track): Lyrics? {
-        val spicy = if (SpicyLyricsPref.wordTiming) SpicyLyricsApi.lyrics(track) else null
+        // A hard constraint: nothing this new source does may break the existing chain.
+        // Its internals already swallow errors, but the guard is structural — a throw
+        // (unexpected payload, bad header, OOM) degrades to "no Spicy answer" and falls back.
+        val spicy = if (SpicyLyricsPref.wordTiming) {
+            runCatching { SpicyLyricsApi.lyrics(track) }.getOrNull()
+        } else {
+            null
+        }
         val result = selectSpicy(spicy) { existingResolve(track) }
         cache[track.key] = result ?: Miss()
         Log.d("LyricsApi", "${track.title}: ${result?.let { "${it.lines.size} lines from ${it.provider}, synced=${it.synced}, words=${it.wordSynced}" } ?: "none"}")
@@ -122,8 +129,6 @@ object LyricsApi {
                 else -> lrclib ?: ne ?: genius?.await()
             }
         }
-        cache[track.key] = result ?: Miss()
-        Log.d("LyricsApi", "${track.title}: ${result?.let { "${it.lines.size} lines from ${it.provider}, synced=${it.synced}, words=${it.wordSynced}" } ?: "none"}")
         return result
     }
 
