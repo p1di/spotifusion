@@ -142,6 +142,7 @@ fun SettingsScreen(navController: NavController) {
                 checked = com.music.spotui.data.preferences.LyricsUnderCoverPref.on,
                 onChecked = { com.music.spotui.data.preferences.LyricsUnderCoverPref.set(ctx, it) },
             )
+            SpicyLyricsSection()
             AccentRow()
             OrientationRow()
             LanguageRow()
@@ -828,4 +829,224 @@ private fun DevFilterChip(label: String, selected: Boolean, onClick: () -> Unit)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 5.dp),
     )
+}
+
+/**
+ * Spicy Lyrics (docs/superpowers/specs/2026-12-01-spicy-lyrics-design.md): the user's
+ * own API key — stored on this device only, never in the APK — plus the renderer's
+ * toggles. The key row masks its value and can prove the key works before it is saved.
+ */
+@Composable
+private fun SpicyLyricsSection() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var keyDraft by remember(com.music.spotui.data.preferences.SpicyKeyPref.key) {
+        androidx.compose.runtime.mutableStateOf(com.music.spotui.data.preferences.SpicyKeyPref.key)
+    }
+    var keyStatus by remember { androidx.compose.runtime.mutableStateOf<Int?>(null) }
+    var testing by remember { androidx.compose.runtime.mutableStateOf(false) }
+
+    Section(R.string.spicy_lyrics_title)
+    Text(
+        stringResource(R.string.spicy_lyrics_detail),
+        color = Color(0xFFB3B3B3), fontSize = 12.sp,
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+    )
+
+    // API key: masked field + Test + save-on-leave.
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+        Text(stringResource(R.string.spicy_key_label), color = Color.White, fontSize = 16.sp)
+        Text(
+            stringResource(R.string.spicy_key_detail),
+            color = Color(0xFFB3B3B3), fontSize = 12.sp,
+            modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            androidx.compose.foundation.text.BasicTextField(
+                value = keyDraft,
+                onValueChange = {
+                    keyDraft = it
+                    keyStatus = null
+                    com.music.spotui.data.preferences.SpicyKeyPref.set(ctx, it)
+                },
+                singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 14.sp),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(com.music.spotui.ui.theme.AppAccent),
+                // The key is a user secret (spec: masked field) — never shown in plaintext.
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF1A1A1A))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                decorationBox = { inner ->
+                    androidx.compose.foundation.layout.Box {
+                        if (keyDraft.isEmpty()) {
+                            Text(
+                                "sl_sk_…",
+                                color = Color(0xFF6A6A6A), fontSize = 14.sp,
+                            )
+                        }
+                        inner()
+                    }
+                },
+            )
+            Text(
+                stringResource(R.string.spicy_key_test),
+                color = Color.Black, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (testing) Color(0xFF9E9E9E) else com.music.spotui.ui.theme.AppAccent)
+                    .clickable(enabled = !testing) {
+                        if (testing) return@clickable
+                        testing = true
+                        keyStatus = null
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            val reason = com.music.spotui.data.api.SpicyLyricsApi.testKey(keyDraft)
+                            keyStatus = when (reason) {
+                                null -> R.string.spicy_key_ok
+                                com.music.spotui.data.api.SpicyLyricsApi.Reason.NO_KEY -> R.string.spicy_key_status_no_key
+                                com.music.spotui.data.api.SpicyLyricsApi.Reason.KEY_INVALID -> R.string.spicy_key_status_invalid
+                                com.music.spotui.data.api.SpicyLyricsApi.Reason.RATE_LIMITED -> R.string.spicy_key_status_rate
+                                else -> R.string.spicy_key_status_network
+                            }
+                            testing = false
+                        }
+                    }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        }
+        keyStatus?.let {
+            Text(
+                stringResource(it),
+                color = if (it == R.string.spicy_key_ok) Color(0xFF4CAF50) else Color(0xFFFF8A65),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+        // Get a key: opens the developer portal (the key is the user's to create).
+        Text(
+            stringResource(R.string.spicy_get_key),
+            color = com.music.spotui.ui.theme.AppAccent, fontSize = 13.sp,
+            modifier = Modifier
+                .padding(top = 8.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable {
+                    // No browser installed: the link is a convenience, never a crash.
+                    runCatching {
+                        ctx.startActivity(
+                            android.content.Intent(
+                                android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse("https://developers.spicylyrics.org"),
+                            ),
+                        )
+                    }
+                }
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+        )
+    }
+
+    OptionRow(
+        label = stringResource(R.string.spicy_word_timing),
+        detail = stringResource(R.string.spicy_word_timing_detail),
+        checked = com.music.spotui.data.preferences.SpicyLyricsPref.wordTiming,
+        onChecked = { com.music.spotui.data.preferences.SpicyLyricsPref.setWordTiming(ctx, it) },
+    )
+    SpicyRomanizationRow()
+    OptionRow(
+        label = stringResource(R.string.spicy_translation),
+        detail = stringResource(R.string.spicy_translation_detail),
+        checked = com.music.spotui.data.preferences.SpicyLyricsPref.translation,
+        onChecked = { com.music.spotui.data.preferences.SpicyLyricsPref.setTranslation(ctx, it) },
+    )
+    OptionRow(
+        label = stringResource(R.string.spicy_background),
+        detail = stringResource(R.string.spicy_background_detail),
+        checked = com.music.spotui.data.preferences.SpicyLyricsPref.dynamicBackground,
+        onChecked = { com.music.spotui.data.preferences.SpicyLyricsPref.setDynamicBackground(ctx, it) },
+    )
+    if (com.music.spotui.data.preferences.SpicyLyricsPref.dynamicBackground) {
+        SpicyValueRow(
+            title = stringResource(R.string.spicy_background_blur),
+            options = listOf(0, 8, 16, 24, 32, 48),
+            selected = com.music.spotui.data.preferences.SpicyLyricsPref.blurPx,
+            label = { "$it dp" },
+            onSelect = { com.music.spotui.data.preferences.SpicyLyricsPref.setBlurPx(ctx, it) },
+        )
+    }
+    SpicyValueRow(
+        title = stringResource(R.string.spicy_lyrics_size),
+        options = listOf(60, 80, 100, 120, 150, 200),
+        selected = com.music.spotui.data.preferences.SpicyLyricsPref.lyricsSizePercent,
+        label = { "$it%" },
+        onSelect = { com.music.spotui.data.preferences.SpicyLyricsPref.setLyricsSizePercent(ctx, it) },
+    )
+    SpicyValueRow(
+        title = stringResource(R.string.spicy_offset),
+        options = listOf(-5000, -2000, -1000, -500, -250, 0, 250, 500, 1000, 2000, 5000),
+        selected = com.music.spotui.data.preferences.SpicyLyricsPref.playbackOffsetMs,
+        label = { if (it == 0) "0 ms" else "${if (it > 0) "+" else ""}$it ms" },
+        onSelect = { com.music.spotui.data.preferences.SpicyLyricsPref.setPlaybackOffsetMs(ctx, it) },
+    )
+    Divider()
+}
+
+/** Romanization: off / under the line / replacing it (spec's three modes). */
+@Composable
+private fun SpicyRomanizationRow() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val pref = com.music.spotui.data.preferences.SpicyLyricsPref
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+        Text(stringResource(R.string.spicy_romanization), color = Color.White, fontSize = 16.sp)
+        Row(
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp)
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            val modes = listOf(
+                com.music.spotui.data.preferences.SpicyLyricsPref.Romanization.OFF to stringResource(R.string.spicy_romanization_off),
+                com.music.spotui.data.preferences.SpicyLyricsPref.Romanization.UNDER_LINE to stringResource(R.string.spicy_romanization_under),
+                com.music.spotui.data.preferences.SpicyLyricsPref.Romanization.REPLACE to stringResource(R.string.spicy_romanization_replace),
+            )
+            for ((mode, label) in modes) {
+                DevFilterChip(label = label, selected = pref.romanization == mode) {
+                    pref.setRomanization(ctx, mode)
+                }
+            }
+        }
+    }
+}
+
+/** One-title chip row over a list of values (blur, size, offset) — the preload-depth pattern. */
+@Composable
+private fun SpicyValueRow(
+    title: String,
+    options: List<Int>,
+    selected: Int,
+    label: (Int) -> String,
+    onSelect: (Int) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+        Text(title, color = Color.White, fontSize = 16.sp)
+        Row(
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp)
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            for (value in options) {
+                DevFilterChip(label = label(value), selected = selected == value) { onSelect(value) }
+            }
+        }
+    }
 }

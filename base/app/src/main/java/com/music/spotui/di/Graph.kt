@@ -3,6 +3,7 @@ package com.music.spotui.di
 import android.app.Application
 import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.SpicyLyricsApi
 import com.music.spotui.ui.repository.AppRepository
 
 /** Manual replacement for Spotui's Hilt graph: app-wide singletons. */
@@ -35,6 +36,10 @@ object Graph {
         com.music.spotui.data.offline.PodcastDownloader.resumePending()
         // Proactive playback caching and queue preloading
         QueuePreloader.init()
+        // Spicy Lyrics response cache (rate-limit defence): one file per track.
+        SpicyLyricsApi.cacheProvider = {
+            com.music.spotui.data.cache.SpicyLyricsCache(java.io.File(application.cacheDir, "spicy_lyrics"))
+        }
     }
 
     val api: Api by lazy { Api(app) }
